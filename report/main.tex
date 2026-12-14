@@ -1,0 +1,422 @@
+\documentclass[14pt]{extarticle}
+
+\usepackage{labstyle}
+\usepackage{listings}
+\usepackage{pgfplotstable}
+
+%* ------------------------------ СВЕДЕНИЯ О РАБОТЕ --------------------------- %
+\def\labtheme{Обнаружение аномалий в сетевом трафике методом K-Means}
+\def\shortlabtheme{Обнаружение аномалий методом K-Means}
+\def\labfaculty{Институт информационных технологий, математики и механики}
+\def\labauthors{<Фамилия И.~О.>}
+\def\labgroupshort{<группа>}
+\def\course{<курс>}
+\def\studyprogram{<направление подготовки>}
+
+\setlength{\headheight}{17pt}
+\pgfplotsset{compat=1.18}
+\hypersetup{pdftitle={Обнаружение аномалий в сетевом трафике методом K-Means}}
+
+\lstdefinestyle{pythoncode}{
+    language=Python,
+    basicstyle=\ttfamily\footnotesize,
+    keywordstyle=\color{blue!70!black}\bfseries,
+    stringstyle=\color{green!35!black},
+    commentstyle=\color{gray!70!black}\itshape,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    stepnumber=1,
+    numbersep=8pt,
+    breaklines=true,
+    breakatwhitespace=false,
+    showstringspaces=false,
+    tabsize=4,
+    frame=single,
+    rulecolor=\color{gray!40},
+    backgroundcolor=\color{gray!5},
+    extendedchars=true,
+    inputencoding=utf8
+}
+\lstset{style=pythoncode}
+
+\begin{document}
+
+% --------------------------------------------------------------------------- %
+%                               ТИТУЛЬНЫЙ ЛИСТ                                %
+% --------------------------------------------------------------------------- %
+\begin{titlepage}
+    \newgeometry{left=2cm, right=2cm, top=2cm, bottom=2cm}
+    \centering
+
+    МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ \\
+    РОССИЙСКОЙ ФЕДЕРАЦИИ
+
+    \vspace{1em}
+    Федеральное государственное автономное образовательное учреждение \\
+    высшего образования \\
+    «Национальный исследовательский Нижегородский государственный \\
+    университет им. Н.И. Лобачевского»
+
+    \vspace{1em}
+    \labfaculty
+
+    \vfill
+    \begin{minipage}{0.8\linewidth}
+        \centering\large\bfseries\MakeUppercase{\labtheme}
+    \end{minipage}
+
+    \vfill
+    \begin{flushright}
+        \begin{minipage}{0.5\textwidth}
+            \raggedright
+            {\bfseries Отчет по лабораторной работе}\\
+            Студента группы \labgroupshort \\
+            \course \\
+            \labauthors \\
+            \vspace{1em}
+            \studyprogram
+        \end{minipage}
+    \end{flushright}
+
+    \vfill
+    Нижний Новгород \the\year{}
+\end{titlepage}
+
+\newpage
+\thispagestyle{empty}
+\null
+\newpage
+\setcounter{page}{1}
+
+% --------------------------------------------------------------------------- %
+%                                СОДЕРЖАНИЕ                                    %
+% --------------------------------------------------------------------------- %
+\tableofcontents
+\thispagestyle{empty}
+\restoregeometry
+\clearpage
+
+% --------------------------------------------------------------------------- %
+%                                 ВВЕДЕНИЕ                                     %
+% --------------------------------------------------------------------------- %
+\section{Введение}
+
+\subsection*{Цель} \addcontentsline{toc}{subsection}{Цель}
+
+Цель работы --- реализовать детектор сетевых аномалий на основе кластеризации методом K-Means, оценить его качество и исследовать влияние числа кластеров на метрики обнаружения атак.
+
+\subsection*{Задачи} \addcontentsline{toc}{subsection}{Задачи}
+
+Для достижения цели необходимо решить следующие задачи:
+\begin{enumerate}
+    \item загрузить и исследовать набор записей сетевого трафика;
+    \item выполнить предобработку числовых и категориальных признаков;
+    \item обучить K-Means только на нормальном трафике, без использования истинных меток;
+    \item вычислить расстояние от каждого объекта до ближайшего центра кластера;
+    \item задать порог расстояния и отнести удалённые объекты к аномалиям;
+    \item сравнить метрики качества при $k=2,4,8,16$ и объяснить изменения.
+\end{enumerate}
+
+\subsection*{Исходные данные и инструменты} \addcontentsline{toc}{subsection}{Исходные данные и инструменты}
+
+\begin{itemize}
+    \item исходный набор данных --- \texttt{data/data.csv} ($2\,540\,047$ записей, $49$ столбцов);
+    \item среда выполнения --- Python~3.15;
+    \item библиотеки --- numpy, pandas, matplotlib, seaborn, scikit-learn (MiniBatchKMeans, StandardScaler, SimpleImputer, OneHotEncoder, train\_test\_split, метрики качества).
+\end{itemize}
+
+Полный исполняемый код приведён в файле \texttt{src/main.ipynb}, а основной текст программы --- в прил.~\ref{app:code}.
+
+% --------------------------------------------------------------------------- %
+%                            ТЕОРЕТИЧЕСКАЯ ЧАСТЬ                               %
+% --------------------------------------------------------------------------- %
+\section{Теоретическая часть}
+
+\subsection{Постановка задачи обнаружения аномалий}
+
+Задача обнаружения аномалий состоит в том, чтобы среди объектов, поступающих в систему, выделить те, которые существенно отличаются от типичного поведения. В задаче анализа сетевого трафика типичным считается нормальный трафик, а аномалиями --- атаки.
+
+Используется подход, основанный на обучении без разметки: модель строится только по нормальным записям, а аномальность нового объекта оценивается тем, насколько он не похож на найденную структуру нормального трафика. Преимущество такого подхода в том, что для обучения не нужны примеры атак, которые в реальных системах появляются редко и часто неизвестны заранее.
+
+\subsection{Алгоритм K-Means}
+
+K-Means разбивает множество объектов на $k$ кластеров, минимизируя суммарный квадрат расстояния от объектов до центров своих кластеров:
+\begin{equation}
+    J=\sum_{j=1}^{k}\sum_{x_i\in C_j}\left\lVert x_i-\mu_j\right\rVert_2^2,
+    \label{eq:kmeans}
+\end{equation}
+где $C_j$ --- множество объектов $j$-го кластера, а $\mu_j$ --- его центр (среднее арифметическое объектов кластера). Алгоритм итеративно назначает каждый объект ближайшему центру и пересчитывает центры до сходимости.
+
+В работе используется пакетный вариант алгоритма --- \texttt{MiniBatchKMeans}, который на каждой итерации обновляет центры по небольшой случайной подвыборке (батчу) объектов. Это существенно ускоряет кластеризацию больших наборов данных при незначительной потере качества.
+
+\subsection{Оценка аномальности по расстоянию до ближайшего центра}
+
+После обучения K-Means для произвольного объекта $x$ вычисляется расстояние до ближайшего центра кластера:
+\begin{equation}
+    d(x)=\min_{1\leq j\leq k}\left\lVert x-\mu_j\right\rVert_2.
+    \label{eq:distance}
+\end{equation}
+Чем больше $d(x)$, тем хуже объект описывается найденной кластерной структурой нормального трафика и тем вероятнее, что он является аномалией.
+
+Порог $\tau$ задаётся как $95$-й процентиль расстояний на обучающей (нормальной) выборке:
+\begin{equation}
+    \tau=Q_{0{,}95}\left(\{d(x_i):x_i\in X_{\mathrm{train}}\}\right).
+    \label{eq:threshold}
+\end{equation}
+Такой порог не использует истинные метки и отсекает приблизительно $5\%$ наиболее удалённых нормальных объектов.
+
+Правило классификации имеет вид
+\begin{equation}
+    \hat y(x)=
+    \begin{cases}
+        1, & d(x)>\tau \quad \text{(аномалия)},\\
+        0, & d(x)\leq\tau \quad \text{(нормальный объект)}.
+    \end{cases}
+    \label{eq:rule}
+\end{equation}
+
+\subsection{Метрики качества}
+
+По элементам матрицы ошибок $TN$, $FP$, $FN$, $TP$ (верно и ложно классифицированные нормальные объекты и атаки) вычисляются:
+\begin{align}
+    \operatorname{Accuracy}&=\frac{TP+TN}{TP+TN+FP+FN},\\
+    \operatorname{Precision}&=\frac{TP}{TP+FP},\\
+    \operatorname{Recall}&=\frac{TP}{TP+FN},\\
+    F_1&=2\cdot\frac{\operatorname{Precision}\cdot\operatorname{Recall}}
+    {\operatorname{Precision}+\operatorname{Recall}}.
+\end{align}
+
+Дополнительно рассчитываются ROC AUC и PR AUC по непрерывному значению $d(x)$. ROC AUC показывает общую способность оценки аномальности ранжировать атаки выше нормальных объектов. PR AUC информативнее при дисбалансе классов, поскольку сосредоточен на полноте и точности обнаружения атак. В отличие от Accuracy, Precision, Recall и $F_1$, площади под кривыми не зависят от конкретного выбранного порога.
+
+% --------------------------------------------------------------------------- %
+%                            ПРАКТИЧЕСКАЯ ЧАСТЬ                                %
+% --------------------------------------------------------------------------- %
+\section{Практическая часть}
+
+\subsection{Исходные данные и предобработка}
+
+Набор данных содержит $2\,540\,047$ записей сетевого трафика и $49$ столбцов. Столбец \texttt{Label} содержит истинную метку: $0$ --- нормальный трафик ($2\,218\,764$ записи), $1$ --- атака ($321\,283$ записи). Доля атак составляет $12{,}65\%$; дисбаланс классов важно учитывать при интерпретации Accuracy. Метки используются только для оценки обученного детектора и не применяются K-Means при построении кластеров.
+
+Для кластеризации выбран набор из пяти числовых признаков: \texttt{sttl}, \texttt{ct\_dst\_src\_ltm}, \texttt{swin}, \texttt{dmeansz} и \texttt{Dload}. Пропуски заполняются медианой, после чего признаки стандартизируются:
+\begin{equation}
+    z_{ij}=\frac{x_{ij}-\mu_j}{\sigma_j},
+    \label{eq:scaling}
+\end{equation}
+где $\mu_j$ и $\sigma_j$ --- среднее и стандартное отклонение признака в обучающей части после заполнения пропусков. Стандартизация необходима, поскольку евклидово расстояние чувствительно к единицам измерения. Все параметры предобработки определяются только по обучающей части.
+
+\subsection{Организация эксперимента}
+
+Полный набор разбивается на обучающую ($70\%$, $1\,778\,032$ записи) и контрольную ($30\%$, $762\,015$ записей) части со стратификацией по \texttt{Label}, поэтому доля атак в обеих частях одинакова и равна $12{,}65\%$. Для обучения модели из обучающей части оставляются только нормальные записи ($1\,553\,134$ объекта), так как детектор должен описывать именно нормальный трафик.
+
+Для каждого значения $k\in\{2,4,8,16\}$ обучается независимая модель \texttt{MiniBatchKMeans} со следующими параметрами: $n_{\mathrm{init}}=3$, \texttt{max\_iter}=100, \texttt{batch\_size}=4096. Разбиение, предобработка и правило выбора порога одинаковы во всех запусках, поэтому различия метрик связаны с числом кластеров. Фиксированный \texttt{random\_state}=42 обеспечивает воспроизводимость.
+
+\subsection{Результаты}
+
+Результаты выполнения ноутбука сохранены в файле \texttt{report/kmeans\_metrics.csv} и представлены в табл.~\ref{tab:metrics}. Порог $\tau$ указан в единицах евклидова расстояния после стандартизации.
+
+\begin{table}[H]
+    \centering
+    \small
+    \caption{Зависимость метрик от числа кластеров}
+    \label{tab:metrics}
+    \footnotesize
+    \setlength{\tabcolsep}{3pt}
+    \pgfplotstabletypeset[
+        col sep=comma,
+        columns={k,threshold,accuracy,precision,recall,f1,roc_auc,pr_auc},
+        columns/k/.style={column name={$k$},precision=0},
+        columns/threshold/.style={column name={$\tau$},fixed,precision=3},
+        columns/accuracy/.style={column name={Accuracy},fixed zerofill,precision=4},
+        columns/precision/.style={column name={Precision},fixed zerofill,precision=4},
+        columns/recall/.style={column name={Recall},fixed zerofill,precision=4},
+        columns/f1/.style={column name={$F_1$},fixed zerofill,precision=4},
+        columns/roc_auc/.style={column name={ROC AUC},fixed zerofill,precision=4},
+        columns/pr_auc/.style={column name={PR AUC},fixed zerofill,precision=4},
+        every head row/.style={before row=\toprule,after row=\midrule},
+        every last row/.style={after row=\bottomrule}
+    ]{kmeans_metrics.csv}
+\end{table}
+
+Элементы матрицы ошибок на контрольной выборке приведены в табл.~\ref{tab:errors}.
+
+\begin{table}[H]
+    \centering
+    \caption{Элементы матрицы ошибок на контрольной выборке}
+    \label{tab:errors}
+    \pgfplotstabletypeset[
+        col sep=comma,
+        columns={k,tn,fp,fn,tp,time_sec},
+        columns/k/.style={column name={$k$},precision=0},
+        columns/tn/.style={column name={$TN$},precision=0,1000 sep={\,}},
+        columns/fp/.style={column name={$FP$},precision=0,1000 sep={\,}},
+        columns/fn/.style={column name={$FN$},precision=0,1000 sep={\,}},
+        columns/tp/.style={column name={$TP$},precision=0,1000 sep={\,}},
+        columns/time_sec/.style={column name={Время, с},fixed,precision=2},
+        every head row/.style={before row=\toprule,after row=\midrule},
+        every last row/.style={after row=\bottomrule}
+    ]{kmeans_metrics.csv}
+\end{table}
+
+\subsection{Графики результатов при разном числе кластеров}
+
+На рис.~\ref{fig:class-balance} показано распределение классов в случайной выборке из $100\,000$ записей, которая использовалась для первичного анализа данных.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\textwidth]{class_balance.png}
+    \caption{Распределение классов в случайной выборке из $100\,000$ записей}
+    \label{fig:class-balance}
+\end{figure}
+
+На рис.~\ref{fig:metrics} сопоставлены все рассматриваемые метрики при разном числе кластеров.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{kmeans_metrics.png}
+    \caption{Метрики качества при $k=2,4,8,16$}
+    \label{fig:metrics}
+\end{figure}
+
+На рис.~\ref{fig:distances} приведены распределения расстояний до ближайшего центра для нормального трафика и атак на контрольной части. Пунктирная линия соответствует порогу, вычисленному по обучающей (нормальной) выборке. Хвосты распределений показаны до $99{,}5$-го процентиля расстояний, а логарифмическая шкала ординат позволяет одновременно видеть основную массу и редкие удалённые объекты.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{kmeans_distances.png}
+    \caption{Распределения расстояний и пороги при разном числе кластеров}
+    \label{fig:distances}
+\end{figure}
+
+Матрицы ошибок на рис.~\ref{fig:confusion} позволяют сопоставить изменения метрик с конкретными типами ошибок: рост $FP$ ухудшает точность, а рост $FN$ --- полноту обнаружения атак.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{kmeans_confusion_matrices.png}
+    \caption{Матрицы ошибок при разном числе кластеров}
+    \label{fig:confusion}
+\end{figure}
+
+\FloatBarrier
+
+\subsection{Обсуждение результатов}
+
+Наибольшее значение $F_1=0{,}8238$ получено при $k=4$. В этом случае Precision равен $0{,}7311$, Recall --- $0{,}9434$: обнаружено $90\,934$ атаки, пропущено $5\,451$ и допущено $33\,440$ ложных тревог. Практически не уступает вариант с $k=2$ ($F_1=0{,}8164$), который обнаруживает $89\,542$ атаки (Recall $=0{,}9290$) при Precision $=0{,}7282$.
+
+Лучшие показатели ранжирования достигаются при $k=2$: ROC AUC $=0{,}9773$ и PR AUC $=0{,}8852$. Это не противоречит максимуму $F_1$ при $k=4$: площади под кривыми характеризуют способность расстояния отделять атаки от нормального трафика при всех возможных порогах, а $F_1$ относится к одному правилу с $\tau=Q_{0{,}95}$.
+
+С ростом $k$ полнота обнаружения после $k=4$ монотонно падает: Recall снижается с $0{,}9434$ ($k=4$) до $0{,}8454$ ($k=8$) и $0{,}7273$ ($k=16$), а Precision немного уменьшается с $0{,}7311$ до $0{,}6747$. Число ложных тревог при этом остаётся примерно постоянным ($33{,}4$--$33{,}9$ тыс.), поскольку порог всегда отсекает около $5\%$ нормальных объектов; снижается именно число обнаруженных атак --- с $90\,934$ до $70\,097$.
+
+Порог уменьшается с $3{,}040$ при $k=2$ до $0{,}719$ при $k=16$: при большем числе центров объекты располагаются ближе к одному из них. Однако увеличение числа кластеров «поглощает» часть атак: однородные группы атак или атаки, похожие на нормальный трафик, образуют собственные кластеры либо попадают в окрестность центров, из-за чего перестают считаться удалёнными. Это подтверждают гистограммы на рис.~\ref{fig:distances}.
+
+Accuracy изменяется в диапазоне $0{,}9211$--$0{,}9490$ и во всех случаях выше Accuracy $=0{,}8735$ тривиального классификатора, который все объекты считает нормальными. В отличие от обучения на смешанной выборке, обучение только на нормальном трафике делает детектор действительно полезным: он обнаруживает подавляющую часть атак при умеренной доле ложных тревог.
+
+Время расчёта для $k=2,4,8$ составляет $0{,}80$--$1{,}45$~с, а при $k=16$ возрастает до $8{,}74$~с. Наименьшее качество ($F_1=0{,}7000$) и наибольшее время наблюдаются именно при $k=16$, то есть дальнейшее усложнение модели не оправдано.
+
+Среди десяти наиболее удалённых объектов контрольной выборки при лучшем $k=4$ восемь являются настоящими атаками (категории \texttt{Exploits}, \texttt{Worms}, \texttt{Generic}), а два --- ложными тревогами, что согласуется с Precision около $0{,}73$.
+
+% --------------------------------------------------------------------------- %
+%                                   ВЫВОД                                      %
+% --------------------------------------------------------------------------- %
+\section{Вывод}
+
+В работе реализован детектор аномалий на основе MiniBatchKMeans. Предобработка объединяет медианное заполнение пропусков и стандартизацию пяти числовых признаков; оценка аномальности равна расстоянию до ближайшего центра кластера, а порог определяется по обучающей выборке из нормального трафика без использования истинных меток.
+
+Сравнение $k=2,4,8,16$ показало, что наилучший баланс Precision и Recall достигается при $k=4$ ($F_1=0{,}8238$), а наилучшая способность ранжирования --- при $k=2$ (ROC AUC $=0{,}9773$, PR AUC $=0{,}8852$). Дальнейшее увеличение числа кластеров ухудшает полноту обнаружения: Recall падает с $0{,}9434$ до $0{,}7273$, тогда как доля ложных тревог остаётся на уровне $5\%$ нормальных объектов.
+
+Обучение только на нормальном трафике позволяет обнаружить более $90\%$ атак (Recall до $0{,}9434$) при Precision около $0{,}73$ и Accuracy $0{,}9211$--$0{,}9490$, что превышает Accuracy тривиального классификатора. Это показывает, что K-Means с порогом по расстоянию до ближайшего центра является эффективным детектором при условии, что модель строится исключительно по нормальным записям.
+
+Для дальнейшего улучшения следует подобрать порог по контролируемому уровню ложных тревог или по валидационной части, расширить набор признаков и сравнить K-Means с другими методами обнаружения аномалий, например с Isolation Forest или одноклассовым SVM.
+
+% --------------------------------------------------------------------------- %
+%                                ПРИЛОЖЕНИЕ                                   %
+% --------------------------------------------------------------------------- %
+\clearpage
+\appendixsection{Текст основной программы}\label{app:code}
+
+Ниже приведён основной исполняемый код загрузки, предобработки, обучения и оценки. Ячейки построения графиков, а также все пояснения и сохранённые результаты находятся в файле \texttt{src/main.ipynb}.
+
+\begin{lstlisting}
+import numpy as np
+import pandas as pd
+from sklearn.cluster import MiniBatchKMeans
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import (
+    accuracy_score, average_precision_score, confusion_matrix,
+    f1_score, precision_score, recall_score, roc_auc_score,
+)
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+RANDOM_STATE = 42
+THRESHOLD_QUANTILE = 0.95
+CLUSTER_COUNTS = [2, 4, 8, 16]
+FEATURES = ["sttl", "ct_dst_src_ltm", "swin", "dmeansz", "Dload"]
+
+full_data = pd.read_csv("data/data.csv", low_memory=False)
+X = full_data[FEATURES].copy()
+y = full_data["Label"].astype(int)
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.30,
+    random_state=RANDOM_STATE, stratify=y,
+)
+X_train_normal = X_train.loc[y_train.eq(0)].copy()
+
+numeric_features = X_train_normal.select_dtypes(
+    exclude="object"
+).columns.tolist()
+categorical_features = X_train_normal.select_dtypes(
+    include="object"
+).columns.tolist()
+
+preprocessor = ColumnTransformer([
+    ("numeric", Pipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler()),
+    ]), numeric_features),
+    ("categorical", Pipeline([
+        ("imputer", SimpleImputer(strategy="most_frequent")),
+        ("encoder", OneHotEncoder(handle_unknown="ignore")),
+    ]), categorical_features),
+], sparse_threshold=0.3)
+
+X_train_prepared = preprocessor.fit_transform(X_train_normal).astype(np.float32)
+X_test_prepared = preprocessor.transform(X_test).astype(np.float32)
+
+def evaluate_kmeans(n_clusters):
+    model = MiniBatchKMeans(
+        n_clusters=n_clusters,
+        random_state=RANDOM_STATE,
+        n_init=3,
+        max_iter=100,
+        batch_size=4096,
+        max_no_improvement=20,
+        reassignment_ratio=0.01,
+    )
+    train_distances = model.fit_transform(X_train_prepared).min(axis=1)
+    test_distances = model.transform(X_test_prepared).min(axis=1)
+
+    threshold = np.quantile(train_distances, THRESHOLD_QUANTILE)
+    y_pred = (test_distances > threshold).astype(int)
+    tn, fp, fn, tp = confusion_matrix(
+        y_test, y_pred, labels=[0, 1]
+    ).ravel()
+
+    return {
+        "threshold": threshold,
+        "accuracy": accuracy_score(y_test, y_pred),
+        "precision": precision_score(y_test, y_pred, zero_division=0),
+        "recall": recall_score(y_test, y_pred, zero_division=0),
+        "f1": f1_score(y_test, y_pred, zero_division=0),
+        "roc_auc": roc_auc_score(y_test, test_distances),
+        "pr_auc": average_precision_score(y_test, test_distances),
+        "tn": tn, "fp": fp, "fn": fn, "tp": tp,
+    }
+
+for k in CLUSTER_COUNTS:
+    metrics = evaluate_kmeans(k)
+    print(k, metrics)
+\end{lstlisting}
+
+\end{document}
